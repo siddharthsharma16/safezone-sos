@@ -1,0 +1,430 @@
+<!-- SafeZone - Single-file MVP (HTML/CSS/JS)
+     Updated: Fix geolocation error handling, add manual location fallback and "Test All" button,
+     and correct the "open settings" confirm logic.
+
+     Features:
+     - Add emergency contacts (WhatsApp or SMS)
+     - Save contacts + custom SOS message in localStorage
+     - Big SOS button that grabs current location and opens WhatsApp/SMS chats pre-filled with message+location
+     - Mobile-first, responsive
+     - Graceful handling of GeolocationPositionError with specific messages
+     - Manual location fallback (paste Google Maps link or lat,lon or a search query)
+     - "Send Test to All" button to validate contact links without needing location permissions
+
+     How to use:
+     1. Open this file on your phone browser (or desktop browser). Save it to home screen for quicker access.
+     2. Go to Settings to add 1..5 emergency contacts (phone numbers in international format e.g. 919876543210).
+     3. Optionally edit the default SOS message. Use the placeholder {location} where the maps link should be inserted.
+     4. On any page, press the red SOS button. Grant location permission. The app will open WhatsApp/SMS links (one per contact) with the pre-filled message. You will need to press "send" in WhatsApp/SMS for each.
+
+     Notes & debugging tips:
+     - If the browser blocks multiple popups, the app opens links one-by-one with small delays. If this still fails, use "Send Test to All" in Settings to check links.
+     - If geolocation fails (permission denied, timeout), you'll be offered a manual entry prompt to paste a Google Maps link, coordinates (lat,lon), or an address.
+-->
+
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>SafeZone — 1-Tap SOS</title>
+  <style>
+    :root{
+      --accent:#D7263D; /* urgent red */
+      --bg:#0f1720;
+      --card:#0b1220;
+      --muted:#aab3be;
+      --glass: rgba(255,255,255,0.03);
+    }
+    *{box-sizing:border-box}
+    body{font-family:Inter, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial; margin:0; background:linear-gradient(180deg,#07101a 0%, #08121a 100%); color:#fff; min-height:100vh; display:flex; align-items:center; justify-content:center; padding:20px}
+    .app{width:100%; max-width:420px}
+    header{display:flex; align-items:center; justify-content:space-between; margin-bottom:18px}
+    h1{font-size:18px; margin:0}
+    .settings-btn{background:transparent; border:1px solid rgba(255,255,255,0.06); padding:8px 12px; border-radius:10px; color:var(--muted); font-size:13px}
+
+    .card{background:var(--card); padding:18px; border-radius:16px; box-shadow:0 6px 20px rgba(0,0,0,0.6);}    
+    .big-sos{display:flex; align-items:center; justify-content:center; height:220px; border-radius:12px; background:linear-gradient(180deg,var(--accent), #a81b35); cursor:pointer; box-shadow:0 10px 30px rgba(215,38,61,0.25);}    
+    .big-sos span{font-weight:700; font-size:28px; letter-spacing:1px}
+    .note{font-size:13px; color:var(--muted); margin-top:12px; text-align:center}
+
+    .controls{display:flex; gap:8px; margin-top:12px}
+    .btn{flex:1; padding:10px 12px; border-radius:10px; border:0; font-weight:600}
+    .btn.secondary{background:var(--glass); color:var(--muted)}
+    .btn.ghost{background:transparent; border:1px solid rgba(255,255,255,0.04); color:var(--muted)}
+
+    /* settings modal */
+    .modal{position:fixed; inset:0; display:none; align-items:center; justify-content:center; background:linear-gradient(0deg, rgba(0,0,0,0.5), rgba(0,0,0,0.5)); z-index:40}
+    .modal.open{display:flex}
+    .modal-content{width:100%; max-width:520px; background:#071019; border-radius:14px; padding:16px; color:#fff}
+    .modal h2{margin:0 0 10px 0}
+    form .row{display:flex; gap:8px; margin-bottom:10px}
+    form input, form select, form textarea{flex:1; padding:8px 10px; border-radius:8px; border:1px solid rgba(255,255,255,0.04); background:transparent; color:#fff}
+    .contacts-list{margin-top:8px}
+    .contact{display:flex; align-items:center; justify-content:space-between; padding:8px; border-radius:8px; background:rgba(255,255,255,0.02); margin-bottom:8px}
+    .contact .meta{font-size:13px; color:var(--muted)}
+    .small{font-size:12px; color:var(--muted)}
+    .danger{background:#3b0b12; color:#fff}
+
+    footer{margin-top:12px; font-size:13px; color:var(--muted); text-align:center}
+
+    .debug{margin-top:12px; display:flex; gap:8px}
+
+    @media(min-width:540px){ body{padding:40px} }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header>
+      <h1>SafeZone — 1-Tap SOS</h1>
+      <button id="open-settings" class="settings-btn" aria-label="Settings">⚙ Settings</button>
+    </header>
+
+    <div class="card">
+      <div id="sos" class="big-sos" role="button" tabindex="0">
+        <span>📍 SOS — Send Location</span>
+      </div>
+
+      <p class="note">Tap the button above to share your location with saved emergency contacts. Location is only shared when you press SOS.</p>
+
+      <div class="controls">
+        <button id="test-copy" class="btn secondary">Copy Test Message</button>
+        <button id="preview" class="btn ghost">Preview Message</button>
+      </div>
+
+      <div class="debug">
+        <button id="test-all" class="btn ghost" title="Open sample chats for all saved contacts">Send Test to All</button>
+        <button id="manual-send" class="btn ghost" title="Enter manual location and send to all">Manual Location Send</button>
+      </div>
+
+      <footer>
+        <div class="small">Tip: Add contacts in Settings. Use international phone format (e.g. 919876543210). For faster access, save to your home screen.</div>
+      </footer>
+    </div>
+  </div>
+
+  <!-- Settings Modal -->
+  <div id="modal" class="modal" aria-hidden="true">
+    <div class="modal-content">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px">
+        <h2>Settings</h2>
+        <button id="close-settings" class="settings-btn">Close</button>
+      </div>
+
+      <form id="add-contact-form">
+        <div class="row">
+          <input id="contact-name" placeholder="Name (optional)" />
+          <select id="contact-method">
+            <option value="whatsapp">WhatsApp</option>
+            <option value="sms">SMS</option>
+          </select>
+        </div>
+        <div class="row">
+          <input id="contact-number" placeholder="Phone (e.g. 919876543210)" required />
+        </div>
+        <div style="display:flex; gap:8px; margin-bottom:8px">
+          <button type="submit" class="btn">Add Contact</button>
+          <button id="clear-all" type="button" class="btn ghost">Clear All</button>
+        </div>
+      </form>
+
+      <label style="font-size:13px; color:var(--muted)">Default SOS Message</label>
+      <textarea id="default-message" rows="3" style="width:100%; margin-top:8px; padding:10px; border-radius:8px; border:1px solid rgba(255,255,255,0.04); background:transparent; color:#fff"></textarea>
+
+      <div class="contacts-list" id="contacts-list"></div>
+
+      <div style="display:flex; justify-content:flex-end; margin-top:12px">
+        <button id="save-settings" class="btn">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // ---- SafeZone MVP JS (improved error handling + manual fallback) ----
+    const STORAGE_KEY = 'safezone:v1'
+    const defaultState = { contacts: [], message: "I'm in danger. Here is my location: {location}" }
+
+    function loadState(){
+      try{
+        const raw = localStorage.getItem(STORAGE_KEY)
+        return raw ? JSON.parse(raw) : structuredClone(defaultState)
+      }catch(e){
+        return structuredClone(defaultState)
+      }
+    }
+    function saveState(state){ try{ localStorage.setItem(STORAGE_KEY, JSON.stringify(state)) }catch(e){ console.warn('Could not save state', e) } }
+
+    let state = loadState()
+
+    // UI elements
+    const openSettingsBtn = document.getElementById('open-settings')
+    const modal = document.getElementById('modal')
+    const closeSettingsBtn = document.getElementById('close-settings')
+    const contactsListEl = document.getElementById('contacts-list')
+    const addContactForm = document.getElementById('add-contact-form')
+    const contactNameInput = document.getElementById('contact-name')
+    const contactNumberInput = document.getElementById('contact-number')
+    const contactMethodSelect = document.getElementById('contact-method')
+    const defaultMessageInput = document.getElementById('default-message')
+    const saveSettingsBtn = document.getElementById('save-settings')
+    const clearAllBtn = document.getElementById('clear-all')
+    const sosBtn = document.getElementById('sos')
+    const previewBtn = document.getElementById('preview')
+    const copyTestBtn = document.getElementById('test-copy')
+    const testAllBtn = document.getElementById('test-all')
+    const manualSendBtn = document.getElementById('manual-send')
+
+    if(!sosBtn){ console.error('SOS button missing'); }
+
+    function renderContacts(){
+      contactsListEl.innerHTML = ''
+      if(!state.contacts.length){
+        contactsListEl.innerHTML = '<div class="small" style="padding:8px">No contacts yet. Add contacts above to start.</div>'
+        return
+      }
+      state.contacts.forEach((c, idx)=>{
+        const div = document.createElement('div')
+        div.className = 'contact'
+        div.innerHTML = `<div><div style="font-weight:600">${escapeHtml(c.name || c.number)}</div><div class="meta">${escapeHtml((c.method||'').toUpperCase())} — ${escapeHtml(c.number)}</div></div><div style="display:flex; gap:8px"><button data-index="${idx}" class="btn ghost small-btn">Test</button><button data-index="${idx}" class="btn danger small-btn delete-btn">Del</button></div>`
+        contactsListEl.appendChild(div)
+      })
+      // attach events
+      contactsListEl.querySelectorAll('.delete-btn').forEach(b=>b.addEventListener('click', (e)=>{
+        const idx = Number(e.target.dataset.index)
+        state.contacts.splice(idx,1)
+        saveState(state)
+        renderContacts()
+      }))
+      contactsListEl.querySelectorAll('.small-btn').forEach(b=>b.addEventListener('click', (e)=>{
+        const idx = Number(e.target.dataset.index)
+        testContact(state.contacts[idx])
+      }))
+    }
+
+    function escapeHtml(s){ return String(s).replace(/[&<>\"']/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',"'":"&#39;"}[c] }) }
+
+    // load initial UI
+    defaultMessageInput.value = state.message || defaultState.message
+    renderContacts()
+
+    // modal open/close
+    openSettingsBtn.addEventListener('click', ()=>{ modal.classList.add('open'); modal.setAttribute('aria-hidden', 'false') })
+    closeSettingsBtn.addEventListener('click', ()=>{ modal.classList.remove('open'); modal.setAttribute('aria-hidden', 'true') })
+
+    // add contact
+    addContactForm.addEventListener('submit', (ev)=>{
+      ev.preventDefault()
+      const name = contactNameInput.value.trim()
+      const number = contactNumberInput.value.trim()
+      const method = contactMethodSelect.value
+      if(!number){ alert('Please enter a phone number in international format. Example: 919876543210'); return }
+      // basic validation
+      if(!/^\d{6,15}$/.test(number.replace(/\s+/g,''))){ if(!confirm('Number seems unusual. Continue?')) return }
+      state.contacts.push({name, number, method})
+      saveState(state)
+      contactNameInput.value = ''
+      contactNumberInput.value = ''
+      renderContacts()
+    })
+
+    // clear all
+    clearAllBtn.addEventListener('click', ()=>{
+      if(confirm('Clear all saved contacts and reset message?')){
+        state = structuredClone(defaultState)
+        saveState(state)
+        defaultMessageInput.value = state.message
+        renderContacts()
+      }
+    })
+
+    // save settings
+    saveSettingsBtn.addEventListener('click', ()=>{
+      state.message = defaultMessageInput.value || defaultState.message
+      saveState(state)
+      modal.classList.remove('open')
+      modal.setAttribute('aria-hidden','true')
+      alert('Settings saved')
+    })
+
+    // preview message (without location)
+    previewBtn.addEventListener('click', ()=>{
+      const msg = (state.message || defaultState.message).replace('{location}','<LOCATION>')
+      alert('Preview:\n\n' + msg)
+    })
+
+    copyTestBtn.addEventListener('click', ()=>{
+      const demo = (state.message || defaultState.message).replace('{location}','https://maps.google.com')
+      try{
+        navigator.clipboard.writeText(demo).then(()=>alert('Message copied to clipboard')).catch(()=>{ alert('Could not copy to clipboard — try manually copying this:\n\n' + demo) })
+      }catch(e){ alert('Clipboard API unavailable. Here is the message:\n\n' + demo) }
+    })
+
+    // test single contact (open link)
+    function testContact(contact){
+      if(!contact) return alert('Contact not found')
+      const sampleLoc = 'https://maps.google.com?q=12.9716,77.5946'
+      const msg = buildMessage(sampleLoc)
+      openForContact(contact, msg)
+    }
+
+    // Build a message with the location link inserted
+    function buildMessage(locationLink){
+      return ((state.message || defaultState.message) + '').replace('{location}', locationLink)
+    }
+
+    // Open chat for a single contact depending on method
+    function openForContact(contact, message){
+      if(!contact || !contact.number) return
+      const encoded = encodeURIComponent(message)
+      try{
+        if((contact.method||'').toLowerCase() === 'whatsapp'){
+          // wa.me works with international phone number without '+' sign
+          const url = `https://wa.me/${contact.number}?text=${encoded}`
+          window.open(url, '_blank')
+        }else{
+          // sms: scheme (works on many mobile browsers)
+          const url = `sms:${contact.number}?body=${encoded}`
+          window.open(url, '_blank')
+        }
+      }catch(e){ console.warn('Could not open contact link', e) }
+    }
+
+    // Main SOS flow
+    sosBtn.addEventListener('click', async ()=>{
+      if(!state.contacts.length){
+        // Fixed logic: ask user, if they want to open settings, open it. In either case, stop the SOS flow.
+        if(confirm('No contacts saved. Open settings to add emergency contacts?')){
+          openSettingsBtn.click()
+        }
+        return
+      }
+
+      sosBtn.setAttribute('aria-busy','true')
+      const span = sosBtn.querySelector('span')
+      if(span) span.textContent = 'Locating…'
+
+      try{
+        const pos = await getCurrentPosition({enableHighAccuracy:true, timeout:10000})
+        const lat = pos.coords.latitude.toFixed(6)
+        const lon = pos.coords.longitude.toFixed(6)
+        const mapsLink = `https://maps.google.com/?q=${lat},${lon}`
+        const message = buildMessage(mapsLink)
+
+        // open links one by one with small delay to reduce popup blocking
+        for(let i=0;i<state.contacts.length;i++){
+          openForContact(state.contacts[i], message)
+          await sleep(700) // small delay to reduce popup blocking
+        }
+        if(span) span.textContent = 'Sent — Opened chats'
+        setTimeout(()=>{ if(span) span.textContent = '📍 SOS — Send Location' }, 2500)
+
+      }catch(err){
+        // Better error handling: show a useful message and offer manual fallback
+        console.error('Geolocation error', err)
+        const reason = explainGeoError(err)
+        const wantManual = confirm(reason + '\n\nWould you like to enter a location manually (paste Google Maps link, coordinates as lat,lon, or an address)?')
+        if(wantManual){
+          const input = prompt('Paste Google Maps link, coordinates (lat,lon), or an address:')
+          if(input){
+            const mapsLink = normalizeManualInputToMapsLink(input)
+            if(mapsLink){
+              const message = buildMessage(mapsLink)
+              for(let i=0;i<state.contacts.length;i++){
+                openForContact(state.contacts[i], message)
+                await sleep(700)
+              }
+              alert('Manual location sent (opened chats). Remember to press send in each app.')
+            }else{
+              alert('Could not parse the input. Aborting.')
+            }
+          }else{
+            alert('No manual location provided. Aborting.')
+          }
+        }else{
+          alert('SOS aborted. To use SOS you need location permission or provide a manual location.')
+        }
+        if(span) span.textContent = '📍 SOS — Send Location'
+      }finally{
+        sosBtn.removeAttribute('aria-busy')
+      }
+    })
+
+    // Utility: explain geolocation errors
+    function explainGeoError(err){
+      try{
+        if(!err) return 'Could not get location.'
+        // If browser gives PositionError-like object
+        const code = err.code || (err.position && err.position.code)
+        switch(code){
+          case 1: // PERMISSION_DENIED
+            return 'Location permission denied. Please allow location access for this site in your browser (site settings -> Location).'
+          case 2: // POSITION_UNAVAILABLE
+            return 'Position unavailable. Your device could not determine the location. Try again or enter a manual location.'
+          case 3: // TIMEOUT
+            return 'Location request timed out. Try again or enter a manual location.'
+          default:
+            return err.message ? String(err.message) : 'Could not get location.'
+        }
+      }catch(e){ return 'Could not get location.' }
+    }
+
+    // Convert manual input to a usable Google Maps link
+    function normalizeManualInputToMapsLink(input){
+      const trimmed = (input||'').trim()
+      if(!trimmed) return null
+      // If it's already a URL, trust it
+      if(/^https?:\/\//i.test(trimmed)) return trimmed
+      // If it's lat,lon
+      if(/^[-+]?\d{1,3}\.\d+\s*,\s*[-+]?\d{1,3}\.\d+$/.test(trimmed)){
+        const parts = trimmed.split(',').map(p=>p.trim())
+        return `https://maps.google.com/?q=${parts[0]},${parts[1]}`
+      }
+      // Otherwise treat as search query
+      return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(trimmed)}`
+    }
+
+    // Send test to all contacts using a fixed sample location
+    testAllBtn.addEventListener('click', ()=>{
+      if(!state.contacts.length) return alert('No contacts to test. Add contacts in Settings.')
+      const sampleLoc = 'https://maps.google.com?q=12.9716,77.5946'
+      const message = buildMessage(sampleLoc)
+      for(let i=0;i<state.contacts.length;i++){
+        openForContact(state.contacts[i], message)
+      }
+      alert('Opened test chats for all contacts. Remember to press send in each app.')
+    })
+
+    // Manual send button: prompt for a location and send to all
+    manualSendBtn.addEventListener('click', async ()=>{
+      if(!state.contacts.length) return alert('No contacts saved. Add contacts in Settings first.')
+      const input = prompt('Enter a Google Maps link, coordinates (lat,lon), or an address:')
+      if(!input) return
+      const mapsLink = normalizeManualInputToMapsLink(input)
+      if(!mapsLink) return alert('Could not parse input')
+      const message = buildMessage(mapsLink)
+      for(let i=0;i<state.contacts.length;i++){
+        openForContact(state.contacts[i], message)
+        await sleep(700)
+      }
+      alert('Opened chats for all contacts with the provided location. Press send in each app to complete.')
+    })
+
+    function sleep(ms){ return new Promise(res=>setTimeout(res, ms)) }
+
+    // promisified geolocation
+    function getCurrentPosition(options){
+      return new Promise((resolve, reject)=>{
+        if(!navigator.geolocation) return reject(new Error('Geolocation not supported'))
+        // Wrap native API and ensure errors are forwarded as-is
+        navigator.geolocation.getCurrentPosition((pos)=>resolve(pos), (err)=>reject(err), options)
+      })
+    }
+
+    // initialize keyboard accessibility
+    sosBtn.addEventListener('keyup', (e)=>{ if(e.key === 'Enter' || e.key === ' ') sosBtn.click() })
+
+    // Save state on unload
+    window.addEventListener('beforeunload', ()=> saveState(state))
+  </script>
+</body>
+</html>
